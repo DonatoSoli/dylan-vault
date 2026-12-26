@@ -6,6 +6,7 @@ on:
   workflow_dispatch: {}
 permissions:
   contents: write
+  issues: write
 concurrency:
   group: uscite
 jobs:
@@ -18,10 +19,26 @@ jobs:
         with:
           python-version: "3.12"
       - name: Cerca le uscite
+        env:
+          NOTIFICA: ${{ runner.temp }}/notifica.md
         run: python strumenti/aggiorna.py
+      # Una issue con la menzione fa arrivare l'email (e la notifica dell'app GitHub)
+      - name: Avvisa
+        id: avvisa
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTIFICA: ${{ runner.temp }}/notifica.md
+        run: |
+          [ -s "$NOTIFICA" ] || exit 0
+          tail -n +2 "$NOTIFICA" > "$RUNNER_TEMP/corpo.md"
+          printf '\n@%s\n' "$GITHUB_REPOSITORY_OWNER" >> "$RUNNER_TEMP/corpo.md"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$(head -n 1 "$NOTIFICA")" --body-file "$RUNNER_TEMP/corpo.md"
       - name: Salva se ci sono novità
+        if: ${{ !cancelled() }}
         run: |
           git config user.name "dylan-vault-bot"
           git config user.email "dylan-vault-bot@users.noreply.github.com"
           git add novita.json
+          # se l'avviso non è partito non lo si segna come fatto: riprova al giro dopo
+          if [ "${{ steps.avvisa.outcome }}" = "success" ]; then git add avvisi.json; else git checkout -- avvisi.json 2>/dev/null || rm -f avvisi.json; fi
           git diff --cached --quiet || (git commit -m "Uscite Dylan Dog $(date +%F)" && git pull --rebase && git push)

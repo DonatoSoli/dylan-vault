@@ -2,11 +2,13 @@
 """Dylan Vault - legge le uscite dal sito ufficiale Sergio Bonelli Editore e aggiorna novita.json.
 Gira su GitHub Actions piu' volte al giorno. Solo libreria standard.
 Se il sito non risponde esce con errore (l'Action diventa rossa) e NON tocca il file esistente."""
-import datetime, html, json, pathlib, re, sys, time, unicodedata, urllib.parse, urllib.request
+import datetime, html, json, os, pathlib, re, sys, time, unicodedata, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "novita.json"
+AVVISI = ROOT / "avvisi.json"      # cosa e' gia' stato segnalato, per non ripetere gli avvisi
+PRIMA = 3                           # giorni di anticipo del promemoria
 B = "https://www.sergiobonelli.it"
 UA = {"User-Agent": "Mozilla/5.0 (Dylan Vault; collezione privata)", "Accept": "*/*"}
 TODAY = datetime.date.today().isoformat()
@@ -119,6 +121,39 @@ def final(it):
                number=n or (re.search(r"\b\d{1,3}\s?(?:bis)?\b", it["title"], re.I) or [""])[0].strip() or "s.n.", kind="variant" if variant else "special")
     return "extra", out
 
+def avvisa(data, today=None):
+    """Prepara gli avvisi: annuncio di un'uscita nuova e promemoria pochi giorni prima che esca."""
+    today = today or datetime.date.today()
+    first = not AVVISI.exists()
+    st = {"annunciati": [], "promemoria": {}} if first else json.loads(AVVISI.read_text("utf-8"))
+    seen, rem = set(st["annunciati"]), st["promemoria"]
+    everything = data["items"] + data["extra"]
+    new = [] if first else [i for i in everything if i["id"] not in seen]      # al primo giro non si segnala tutto l'archivio
+    def days(i):
+        try: return (datetime.date.fromisoformat(i.get("date", "")) - today).days
+        except ValueError: return None
+    # la data fa parte della memoria: se l'uscita viene rimandata, il promemoria riparte
+    soon = sorted((i for i in everything if days(i) is not None and 0 <= days(i) <= PRIMA and rem.get(i["id"]) != i["date"]), key=lambda i: i["date"])
+    def row(i):
+        name = i["title"] if i["id"].startswith("BN-") else f"{i['label']} {i['number']} - {i['title']}"
+        d = days(i); when = "" if d is None else datetime.date.fromisoformat(i["date"]).strftime("%d/%m/%Y")
+        if d is not None and 0 <= d: when += " (oggi)" if d == 0 else " (domani)" if d == 1 else f" (tra {d} giorni)"
+        return f"- **[{name}]({i['source']})**" + (f", {when}" if when else "") + (f", {i['price']} euro" if i.get("price") else "")
+    st = {"annunciati": sorted(seen | {i["id"] for i in everything}),
+          "promemoria": {**{k: v for k, v in rem.items() if v >= str(today - datetime.timedelta(60))}, **{i["id"]: i["date"] for i in soon}}}
+    AVVISI.write_text(json.dumps(st, ensure_ascii=False, indent=1) + "\n", "utf-8")
+    new = [i for i in new if i not in soon and (days(i) is None or days(i) >= -30)]     # non i vecchi titoli rimessi in elenco
+    body = ("### Sta per uscire\n" + "\n".join(map(row, soon)) + "\n\n" if soon else "") + ("### Appena annunciati\n" + "\n".join(map(row, new)) + "\n" if new else "")
+    if not body: return "", ""
+    lead = (soon or new)[0]
+    name = lead["title"] if lead["id"].startswith("BN-") else f"{lead['label']} {lead['number']}: {lead['title']}"
+    more = len(soon) + len(new) - 1
+    title = ("Sta per uscire: " if soon else "Annunciato: ") + name + (f" e altri {more}" if more > 1 else " e un altro" if more else "")
+    print("Avviso:", title)
+    if os.environ.get("NOTIFICA"):
+        pathlib.Path(os.environ["NOTIFICA"]).write_text(title + "\n" + body, "utf-8")
+    return title, body
+
 def main():
     full = "--tutto" in sys.argv
     old = json.loads(OUT.read_text("utf-8")) if OUT.exists() else {}
@@ -148,6 +183,7 @@ def main():
     if skipped: print(f"{len(skipped)} albi rimandati al prossimo giro")
     srt = lambda d: sorted(d.values(), key=lambda i: (i.get("date", ""), i["id"]), reverse=True)
     data = dict(items=srt(res["items"]), extra=srt(res["extra"]), news=news or old.get("news", []))
+    avvisa(data)
     if data == {k: old.get(k) for k in data}: print("Nessuna novita'."); return
     data = dict(updated=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), **data)
     OUT.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", "utf-8")
