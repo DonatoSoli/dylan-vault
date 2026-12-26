@@ -1,0 +1,27 @@
+# Dylan Vault: controlla le uscite sul sito Bonelli ogni 4 ore
+name: Uscite Dylan Dog
+on:
+  schedule:
+    - cron: "17 */4 * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency:
+  group: uscite
+jobs:
+  aggiorna:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cerca le uscite
+        run: python strumenti/aggiorna.py
+      - name: Salva se ci sono novità
+        run: |
+          git config user.name "dylan-vault-bot"
+          git config user.email "dylan-vault-bot@users.noreply.github.com"
+          git add novita.json
+          git diff --cached --quiet || (git commit -m "Uscite Dylan Dog $(date +%F)" && git pull --rebase && git push)
